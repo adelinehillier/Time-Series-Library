@@ -1,8 +1,11 @@
 import os
 import numpy as np
 import pandas as pd
+import pickle
+from pathlib import Path
 import glob
 import re
+import math
 import torch
 from torch.utils.data import Dataset, DataLoader
 from sklearn.preprocessing import StandardScaler
@@ -17,6 +20,190 @@ from huggingface_hub import hf_hub_download
 warnings.filterwarnings('ignore')
 
 HUGGINGFACE_REPO = "thuml/Time-Series-Library"
+
+from torch.utils.data import Dataset
+import torch
+import numpy as np
+
+def positionalencoding1d(d_model, length, S=10000):
+    """
+    :param d_model: dimension of the model
+    :param length: length of positions
+    :return: length*d_model position matrix
+    """
+    if d_model % 2 != 0:
+        raise ValueError("Cannot use sin/cos positional encoding with "
+                        "odd dim (got dim={:d})".format(d_model))
+    pe = torch.zeros(length, d_model)
+    position = torch.arange(0, length).unsqueeze(1)
+    div_term = torch.exp((torch.arange(0, d_model, 2, dtype=torch.float) *
+                        -(math.log(S) / d_model)))
+    pe[:, 0::2] = torch.sin(position.float() * div_term)
+    pe[:, 1::2] = torch.cos(position.float() * div_term)
+
+    return pe
+
+class SixBoxDataset(Dataset):
+    def __init__(
+        self,
+        args,
+        root_path="",
+        data_path="/projects/ACTS/SixBox/six_box_normalized_train12583_val699_test700_timesteps4000_collapses_and_int/",
+        flag="test",
+        size=None, # [args.seq_len, args.label_len, args.pred_len]
+        features="M",
+        target="OT",
+        timeenc=0,
+        freq='3M',
+        seasonal_patterns='Quarterly',
+        stride=100,
+        limit_training_timesteps=0,
+        use_positional=True # use sinusoidal positional embeddings to capture relative position
+    ):
+        self.scale = False
+        self.root_path = root_path
+        self.size = size
+        self.features = features
+        self.timeenc = timeenc
+        self.freq = freq
+        self.seasonal_patterns = seasonal_patterns
+        self.time_mark_dim = 1
+        self.stride = stride
+        self.limit_training_timesteps = limit_training_timesteps
+
+        assert flag in ['train', 'test', 'val']
+
+        self.args = args
+        # TimeMixer uses DataEmbedding_wo_pos
+        self.mark = False
+        if args.model == "TimeMixer":
+            args.embed = "fixed"
+        if args.model in ["iTransformer", "TimeXer", "TemporalFusionTransformer"]: 
+            # TimeXer and iTransformer use DataEmbedding_inverted which concatenates x with x_mark
+            # TemporalFusionTransformer uses x_mark for known future covariates
+            args.embed = "fixed"
+            self.mark = True
+
+        self.static_vars = ["A_GM", "K_v", "A_Redi", "M_ek", "F_IB", "dT_climate", \
+                            "T_north_A", "T_north_P", "T_low_A", "T_low_PI", "T_south", \
+                            "T_deep", "restoring_T_north_A", "restoring_T_north_P", \
+                            "restoring_T_low_A", "restoring_T_low_PI", "restoring_T_south", \
+                            "Fw_north_A", "Fw_north_P", "Fw_south_A", "Fw_south_P", "Fw_south_tot"]
+
+        self.hist_vars = ["M_n_A", "M_n_P", "M_upw_A", "M_upw_PI", "M_eddy_A", "M_eddy_PI", \
+                          "M_IB", "D_low_A", "D_low_P", "T0", "T1", "T2", "T3", "T4", "T5", \
+                          "S0", "S1", "S2", "S3", "S4", "S5"]
+        
+        self.targets = ["M_n_A", "M_n_P", "M_upw_A", "M_upw_PI", "M_eddy_A", "M_eddy_PI", \
+                        "M_IB", "D_low_A", "D_low_P", "T0", "T1", "T2", "T3", "T4", "T5", \
+                        "S0", "S1", "S2", "S3", "S4", "S5"]
+        
+        self.known_vars = []
+
+        data_dir = Path(data_path)
+        with open(data_dir / f"{flag}.pkl", "rb") as f:
+            data = pickle.load(f)
+        # n_experiments, n_times = data[self.hist_vars[0]].shape
+        # p = positionalencoding1d(4, n_times, S=100)[:,2:4]
+        # pe = torch.stack([p for _ in range(n_experiments)])
+        # data['pe1'] = pe[:,:,0]
+        # data['pe2'] = pe[:,:,1]
+        self.data = data
+            
+        self.seq_len = args.seq_len
+        self.label_len = args.label_len
+        self.pred_len = args.pred_len
+
+        self.use_positional = use_positional
+
+        # use_positional is required for TFT whose decoder needs an input/driver time series
+        if use_positional:
+            # Pre-compute positional encodings for max possible length
+            total_len = self.seq_len + self.pred_len
+            pe = positionalencoding1d(args.d_model, total_len)
+            
+            # Store as numpy for slicing (will convert to tensor in __getitem__)
+            self.positional_encoding = pe.numpy().astype(np.float32)
+        else:
+            self.positional_encoding = None
+
+        for k, x in self.data.items():
+            if k == "label":
+                continue
+            self.data[k] = torch.as_tensor(x, dtype=torch.float32)
+
+        self.n_experiments, n_times = self.data[self.hist_vars[0]].shape
+
+        if limit_training_timesteps > 0:
+            n_times = min(n_times, limit_training_timesteps)
+
+        # the last index we can start a sample so that both encoder and decoder windows fit
+        self.max_start = n_times - self.seq_len - self.pred_len
+        self.n_times = n_times
+
+    def __getitem__(self, index):
+        experiment_idx = int(np.floor(index * self.stride / self.max_start))
+
+        s_begin = (index * self.stride) % self.max_start
+        if self.limit_training_timesteps == 0 and s_begin > 3000:
+            s_begin = (s_begin - 3000) // 4
+
+        s_end = s_begin + self.seq_len
+
+        # decoder range: label context ends at s_end, then pred continues
+        r_begin = s_end - self.label_len
+        r_end = r_begin + self.label_len + self.pred_len
+
+        # include static vars as time series with constant values
+        seq_x = torch.cat([
+            torch.stack(
+                [self.data[v][experiment_idx, s_begin:s_end] for v in self.hist_vars],
+                dim=1,
+            ),
+            torch.stack(
+                [self.data[v][experiment_idx, :].repeat(self.seq_len, 1).squeeze(1) for v in self.static_vars],
+                dim=1,
+            )
+        ], dim=1)  # [seq_len, n_hist_vars + n_static_vars]
+
+        seq_y = torch.cat([
+            torch.stack(
+                [self.data[v][experiment_idx, r_begin:r_end] for v in self.targets],
+                dim=1, # [label_len+pred_len, n_targets]
+            ),
+            torch.stack(
+                [self.data[v][experiment_idx, :].repeat((self.pred_len+self.label_len), 1).squeeze(1) for v in self.static_vars],
+                dim=1,
+            )
+        ], dim=1)  # [pred_len + label_len, n_targets + n_static_vars]
+
+        # set seq_x_mark and seq_y_mark for known covariates
+        seq_x_mark = None
+        seq_y_mark = None
+
+        if self.mark:
+            x_parts, y_parts = [], []
+            
+            # Add known variables
+            if len(self.known_vars) > 0:
+                x_parts.append(torch.stack([self.data[v][experiment_idx, s_begin:s_end] for v in self.known_vars], dim=1))
+                y_parts.append(torch.stack([self.data[v][experiment_idx, r_begin:r_end] for v in self.known_vars], dim=1))
+            
+            # Add positional encoding
+            if self.use_positional:
+                x_parts.append(torch.from_numpy(self.positional_encoding[:self.seq_len]))
+                y_parts.append(torch.from_numpy(self.positional_encoding[:(self.label_len + self.pred_len)]))
+            
+            # Concatenate if we have any parts
+            if x_parts:
+                seq_x_mark = torch.cat(x_parts, dim=-1)
+                seq_y_mark = torch.cat(y_parts, dim=-1)
+
+                return seq_x, seq_y, seq_x_mark, seq_y_mark
+    
+    def __len__(self):
+        return (self.n_experiments * self.max_start) // self.stride
+
 
 class Dataset_ETT_hour(Dataset):
     def __init__(self, args, root_path, flag='train', size=None,
