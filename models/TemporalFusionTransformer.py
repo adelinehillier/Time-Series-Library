@@ -14,8 +14,8 @@ TypePos = namedtuple('TypePos', ['static', 'observed'])
 # When you want to use new dataset, please add the index of 'static, observed' columns here.
 # 'known' columns needn't be added, because 'known' inputs are automatically judged and provided by the program.
 datatype_dict = {'ETTh1': TypePos([], [x for x in range(7)]),
-                 'ETTm1': TypePos([], [x for x in range(7)])}
-
+                 'ETTm1': TypePos([], [x for x in range(7)]),
+                 'SixBox': TypePos([x for x in range(21,43)], [x for x in range(21)])}
 
 def get_known_len(embed_type, freq):
     if embed_type != 'timeF':
@@ -25,7 +25,7 @@ def get_known_len(embed_type, freq):
             return 4
     else:
         freq_map = {'h': 4, 't': 5, 's': 6,
-                    'm': 1, 'a': 1, 'w': 2, 'd': 3, 'b': 3}
+                    'm': 1, 'a': 1, 'w': 2, 'd': 3, 'b': 3, 'q': 2} # set freq_map['q'] to the number of known covariates (including pos embed)
         return freq_map[freq]
 
 
@@ -51,7 +51,7 @@ class TFTTimeFeatureEmbedding(nn.Module):
     def __init__(self, d_model, embed_type='timeF', freq='h'):
         super(TFTTimeFeatureEmbedding, self).__init__()
         d_inp = get_known_len(embed_type, freq)
-        self.embed = nn.ModuleList([nn.Linear(1, d_model, bias=False) for _ in range(d_inp)])
+        self.embed = nn.ModuleList([nn.Linear(1, d_model, bias=True) for _ in range(d_inp)])
 
     def forward(self, x):
         return torch.stack([embed(x[:,:,i].unsqueeze(-1)) for i, embed in enumerate(self.embed)], dim=-2)
@@ -150,7 +150,7 @@ class VariableSelectionNetwork(nn.Module):
         # selection_result: [B,T,d] or [B,d]
         x_flattened = torch.flatten(x, start_dim=-2)
         selection_weights = self.joint_grn(x_flattened, context)
-        selection_weights = F.softmax(selection_weights, dim=-1)
+        selection_weights = F.softmax(selection_weights * 3, dim=-1)
 
         x_processed = torch.stack([grn(x[...,i,:]) for i, grn in enumerate(self.variable_grns)], dim=-1)
 

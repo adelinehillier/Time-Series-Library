@@ -123,7 +123,7 @@ class Exp_Zero_Shot_Forecast(Exp_Basic):
         else:
             dtw = 'Not calculated'
 
-        mae, mse, rmse, mape, mspe = metric(preds, trues)
+        mae, mse, rmse, mape, mspe = metric(preds[:,:,:21], trues[:,:,:21])
         print('mse:{}, mae:{}, dtw:{}'.format(mse, mae, dtw))
         f = open("result_zero_shot_forecast_search.txt", 'a')
         f.write(setting + "  \n")
