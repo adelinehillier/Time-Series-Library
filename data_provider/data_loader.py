@@ -43,6 +43,28 @@ def positionalencoding1d(d_model, length, S=10000):
 
     return pe
 
+var_to_title = {
+    'M_n_A':r"Atlantic Overturning, $M_n^A$", 'M_n_P':r"Pacific Overturning, $M_n^P$", 'M_upw_A':r"Atlantic Upwelling Flux, $M_{upw}^A$", 'M_upw_PI':r"Pacific Upwelling Flux, $M_{upw}^P$", 
+    'M_eddy_A':r"Atlantic Eddy Flux, $M_{eddy}^A$", 'M_eddy_PI':r"Pacific Eddy Flux, $M_{eddy}^P$", 'D_low_A':r"Atlantic Pycnocline Depth, $D_{low}^A$", 'D_low_P':r"Pacific Pycnocline Depth, $D_{low}^P$", 'D_low_PI':r"Pacific Pycnocline Depth, $D_{low}^P$",'M_IB':r"$M_{IB}$",
+    'T0':r"North Atlantic Temp., $T_0$", 'T1':r"North Pacific Temp., $T_1$", 'T2':r"South Ocean Temp., $T_2$", 'T3':r"Low-Latitude Atlantic Temp., $T_3$", 'T4':r"Low-Latitude Pacific Temp., $T_4$",
+    'T5':r"Deep Ocean Temp., $T_5$", 'S0':r"North Atlantic Salinity, $S_0$", 'S1':r"North Pacific Salinity, $S_1$", 'S2':r"South Ocean Salinity, $S_2$", 'S3':r"Low-Latitude Atlantic Salinity, $S_3$", 'S4':r"Low-Latitude Pacific Salinity, $S_4$",
+    'S5':r"Deep Ocean Salinity, $S_5$", 'sigma00':r"North Atlantic Density, $\sigma_0$", 'sigma01':r"North Pacific Density, $\sigma_1$", 'sigma02':r"South Ocean Density, $\sigma_2$", 'sigma03':r"Low-Latitude Atlantic Density, $\sigma_3$",
+    'sigma04':r"Low-Latitude Pacific Density, $\sigma_4$", 'sigma05':r"Deep Ocean Density, $\sigma_5$"
+}
+
+var_to_latex = {'M_n_A':r"$M_n^A$", 'M_n_P':r"$M_n^P$", 'M_upw_A':r"$M_{upw}^A$", 'M_upw_PI':r"$M_{upw}^P$", 'M_eddy_A':r"$M_{eddy}^A$",
+    'M_eddy_PI':r"$M_{eddy}^P$", 'D_low_A':r"$D_{low}^A$", 'D_low_P':r"$D_{low}^P$", 'D_low_PI':r"$D_{low}^P$", 'M_IB':r"$M_{IB}$", 'T0':r"$T_{NA}$",
+    'T1':r"$T_{NP}$", 'T2':r"$T_{S}$", 'T3':r"$T_{LA}$", 'T4':r"$T_{LP}$", 'T5':r"$T_{D}$", 'S0':r"$S_{NA}$", 'S1':r"$S_{NP}$", 'S2':r"$S_{S}$", 'S3':r"$S_{LA}$",
+    'S4':r"$S_{LP}$", 'S5':r"$S_{D}$", 'sigma00':r"$\sigma_0$", 'sigma01':r"$\sigma_1$", 'sigma02':r"$\sigma_2$", 'sigma03':r"$\sigma_3$", 
+    'sigma04':r"$\sigma_4$", 'sigma05':r"$\sigma_5$"
+}
+
+var_to_unit = {
+    'M_n_A':"Sv", 'M_n_P':"Sv", 'M_upw_A':"Sv", 'M_upw_PI':"Sv", 'M_eddy_A':r"Sv", 'M_eddy_PI':r"Sv", 'D_low_A':r"m", 'D_low_P':r"m", 'D_low_PI':r"m",
+    'M_IB':r"Sv", 'T0':"$^\circ{C}$", 'T1':"$^\circ{C}$", 'T2':"$^\circ{C}$", 'T3':"$^\circ{C}$", 'T4':"$^\circ{C}$", 'T5':"$^\circ{C}$",
+    'S0':r"$psu$", 'S1':r"$psu$", 'S2':r"$psu$", 'S3':r"$psu$", 'S4':r"$psu$", 'S5':r"$psu$",
+}
+
 class SixBoxDataset(Dataset):
     def __init__(
         self,
@@ -141,12 +163,7 @@ class SixBoxDataset(Dataset):
         self.max_start = n_times - self.seq_len - self.pred_len
         self.n_times = n_times
 
-    def __getitem__(self, index):
-        experiment_idx = int(np.floor(index * self.stride / self.max_start))
-
-        s_begin = (index * self.stride) % self.max_start
-        if self.limit_training_timesteps == 0 and s_begin > 3000:
-            s_begin = (s_begin - 3000) // 4
+    def get_item(self, experiment_idx, s_begin):
 
         s_end = s_begin + self.seq_len
 
@@ -178,8 +195,8 @@ class SixBoxDataset(Dataset):
         ], dim=1)  # [pred_len + label_len, n_targets + n_static_vars]
 
         # set seq_x_mark and seq_y_mark for known covariates
-        seq_x_mark = None
-        seq_y_mark = None
+        seq_x_mark = torch.zeros(self.seq_len, 0)
+        seq_y_mark = torch.zeros(self.label_len + self.pred_len, 0)
 
         if self.mark:
             x_parts, y_parts = [], []
@@ -199,10 +216,76 @@ class SixBoxDataset(Dataset):
                 seq_x_mark = torch.cat(x_parts, dim=-1)
                 seq_y_mark = torch.cat(y_parts, dim=-1)
 
-                return seq_x, seq_y, seq_x_mark, seq_y_mark
-    
+        return seq_x, seq_y, seq_x_mark, seq_y_mark
+
+    def __getitem__(self, index):
+        experiment_idx = int(np.floor(index * self.stride / self.max_start))
+        s_begin = (index * self.stride) % self.max_start
+        if self.limit_training_timesteps == 0 and s_begin > 3000:
+            s_begin = (s_begin - 3000) // 4
+
+        return self.get_item(experiment_idx, s_begin)
+
     def __len__(self):
         return (self.n_experiments * self.max_start) // self.stride
+
+    def run_autoregressive_forecast(self, model, experiment_idx, start=0, printout=True, long_term_steps=7000, device='cuda'):
+        Y = self.pred_len
+        L = self.label_len
+        hist_n = len(self.hist_vars)
+
+        model.to(device)
+        model.eval()
+
+        seq_x, _, seq_x_mark, _ = self.get_item(experiment_idx, start)
+        seq_x = seq_x.clone()
+        seq_x_mark = seq_x_mark.clone()
+
+        long_term_prediction = []
+        long_term_ground_truth = []
+
+        with torch.no_grad():
+            for start_idx in range(start, long_term_steps, Y):
+                if start_idx > self.max_start:
+                    break
+
+                truth_seq_x, truth_seq_y, truth_seq_x_mark, truth_seq_y_mark = self.get_item(experiment_idx, start_idx)
+
+                enc_x = seq_x.unsqueeze(0).to(device)
+                enc_mark = seq_x_mark.unsqueeze(0).to(device) if self.mark else None
+
+                dec_y = truth_seq_y[:L].unsqueeze(0).to(device)
+                dec_mark = truth_seq_y_mark.unsqueeze(0).to(device) if self.mark else None
+
+                out = model(enc_x, enc_mark, dec_y, dec_mark)
+
+                out = out.squeeze(0)
+                pred = out[-Y:]            # tensor on device, shape [Y, C]
+
+                pred_torch = pred.detach().cpu()            # torch tensor on CPU [Y, C]
+                long_term_prediction.append(pred_torch.numpy())   # store numpy copy
+                long_term_ground_truth.append(truth_seq_y[L:L+Y, :hist_n].cpu().numpy())
+
+                predicted_hist = pred_torch[:, :hist_n]     # torch tensor [Y, hist_n]
+
+                hist_part = seq_x[:, :hist_n]               # torch tensor [seq_len, hist_n]
+                static_part = seq_x[:, hist_n:] if seq_x.shape[1] > hist_n else torch.zeros(self.seq_len, 0)
+
+                new_hist = torch.cat([hist_part[Y:], predicted_hist], dim=0)[-self.seq_len:]
+                last_static = static_part[-1:].repeat(self.seq_len, 1) if static_part.numel() > 0 else torch.zeros(self.seq_len, 0)
+
+                seq_x = torch.cat([new_hist, last_static], dim=1)
+
+                if self.mark:
+                    seq_x_mark = truth_seq_x_mark.clone()
+
+                if printout and (start_idx % (10 * Y) == 0):
+                    print(f"autoregressive step starting at t={start_idx}")
+
+        long_term_prediction = np.concatenate(long_term_prediction, axis=0) if len(long_term_prediction) > 0 else np.zeros((0, Y, hist_n))
+        long_term_ground_truth = np.concatenate(long_term_ground_truth, axis=0) if len(long_term_ground_truth) > 0 else np.zeros((0, Y, hist_n))
+
+        return long_term_prediction, long_term_ground_truth
 
 
 class Dataset_ETT_hour(Dataset):
