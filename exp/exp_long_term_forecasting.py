@@ -11,6 +11,7 @@ import warnings
 import numpy as np
 from utils.dtw_metric import dtw, accelerated_dtw
 from utils.augmentation import run_augmentation, run_augmentation_single
+from utils.soft_dtw_cuda import SoftDTW
 
 warnings.filterwarnings('ignore')
 
@@ -18,6 +19,8 @@ warnings.filterwarnings('ignore')
 class Exp_Long_Term_Forecast(Exp_Basic):
     def __init__(self, args):
         super(Exp_Long_Term_Forecast, self).__init__(args)
+        self.sdtw = SoftDTW(True, gamma=1.0, normalize=True)
+        self.loss = args.loss
 
     def _build_model(self):
         model = self.model_dict[self.args.model].Model(self.args).float()
@@ -35,9 +38,11 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         return model_optim
 
     def _select_criterion(self):
-        criterion = nn.MSELoss()
+        if self.loss == 'MSE':
+            criterion = nn.MSELoss()
+        elif self.loss == 'SDTW':
+            criterion = lambda pred, true: torch.mean(self.sdtw(pred, true))
         return criterion
- 
 
     def vali(self, vali_data, vali_loader, criterion):
         total_loss = []
@@ -49,6 +54,11 @@ class Exp_Long_Term_Forecast(Exp_Basic):
 
                 batch_x_mark = batch_x_mark.float().to(self.device)
                 batch_y_mark = batch_y_mark.float().to(self.device)
+
+                if batch_x_mark.shape[-1] == 0:
+                    batch_x_mark = None
+                if batch_y_mark.shape[-1] == 0:
+                    batch_y_mark = None
 
                 # decoder input
                 dec_inp = torch.zeros_like(batch_y[:, -self.args.pred_len:, :]).float()
@@ -106,6 +116,10 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 batch_y = batch_y.float().to(self.device)
                 batch_x_mark = batch_x_mark.float().to(self.device)
                 batch_y_mark = batch_y_mark.float().to(self.device)
+                if batch_x_mark.shape[-1] == 0:
+                    batch_x_mark = None
+                if batch_y_mark.shape[-1] == 0:
+                    batch_y_mark = None
 
                 # decoder input
                 dec_inp = torch.zeros_like(batch_y[:, -self.args.pred_len:, :]).float()
@@ -185,6 +199,10 @@ class Exp_Long_Term_Forecast(Exp_Basic):
 
                 batch_x_mark = batch_x_mark.float().to(self.device)
                 batch_y_mark = batch_y_mark.float().to(self.device)
+                if batch_x_mark.shape[-1] == 0:
+                    batch_x_mark = None
+                if batch_y_mark.shape[-1] == 0:
+                    batch_y_mark = None
 
                 # decoder input
                 dec_inp = torch.zeros_like(batch_y[:, -self.args.pred_len:, :]).float()
@@ -255,16 +273,16 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         else:
             dtw = 'Not calculated'
 
-        mae, mse, rmse, mape, mspe = metric(preds, trues)
-        print('mse:{}, mae:{}, dtw:{}'.format(mse, mae, dtw))
+        mae, mse, rmse, mape, mspe, sdtw = metric(preds, trues)
+        print('mse:{}, mae:{}, dtw:{}, sdtw:{}'.format(mse, mae, dtw, sdtw))
         f = open("result_long_term_forecast.txt", 'a')
         f.write(setting + "  \n")
-        f.write('mse:{}, mae:{}, dtw:{}'.format(mse, mae, dtw))
+        f.write('mse:{}, mae:{}, dtw:{}, sdtw:{}'.format(mse, mae, dtw, sdtw))
         f.write('\n')
         f.write('\n')
         f.close()
 
-        np.save(folder_path + 'metrics.npy', np.array([mae, mse, rmse, mape, mspe]))
+        np.save(folder_path + 'metrics.npy', np.array([mae, mse, rmse, mape, mspe, sdtw]))
         np.save(folder_path + 'pred.npy', preds)
         np.save(folder_path + 'true.npy', trues)
 

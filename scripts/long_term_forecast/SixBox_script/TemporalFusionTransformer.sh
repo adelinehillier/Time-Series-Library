@@ -22,9 +22,10 @@ model_name=TemporalFusionTransformer
 python -u run.py \
   --task_name long_term_forecast \
   --is_training 1 \
+  --loss SDTW \
   --root_path ./dataset/sixbox/ \
   --data_path /projects/ACTS/SixBox/six_box_normalized_train12583_val699_test700_timesteps4000_collapses_and_int/ \
-  --model_id sixbox_200_100 \
+  --model_id sdtw \
   --model $model_name \
   --data SixBox \
   --features M \

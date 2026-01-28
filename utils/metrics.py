@@ -1,4 +1,11 @@
 import numpy as np
+import torch
+from utils.soft_dtw_cuda import SoftDTW
+
+
+def SoftDTW(pred, true):
+    sdtw = SoftDTW(True, gamma=1.0, normalize=True)
+    return torch.mean(sdtw(pred, true)).numpy()
 
 
 def RSE(pred, true):
@@ -37,5 +44,6 @@ def metric(pred, true):
     rmse = RMSE(pred, true)
     mape = MAPE(pred, true)
     mspe = MSPE(pred, true)
+    sdtw = SoftDTW(pred, true)
 
-    return mae, mse, rmse, mape, mspe
+    return mae, mse, rmse, mape, mspe, sdtw
